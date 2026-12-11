@@ -31,4 +31,10 @@ icon = "icons/navis_camera.png"
 categories = ["utility"]
 tags = ["camera", "zoom", "third-person", "perspective", "cinematic", "client-side", "navis"]
 
-# [[versions]] is added once navis_camera-v0.1.0 is released: version, published, game, file, sha256, changelog.
+[[versions]]
+version = "0.1.0"
+published = "2026-12-11"
+game = "26.3"
+file = "navis_camera-0.1.0.hmod"
+sha256 = "5b9d30a0186d4512ba4018173cee865e46b744d147ca76d368e9d42950572ada"
+changelog = "First release: zoom, third-person distance, detached camera (off by default), two custom perspectives, cinematic camera, movement smoothing, and an in-game settings panel (K) with live preview. A native mod on the portable mod API (no mixins, no internals); tested on Nightly 2026-12-06 (11cd443)."

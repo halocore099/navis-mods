@@ -1,0 +1,17 @@
+[package]
+name = "mod-navis_voice_chat"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Navi's Voice Chat: proximity voice chat that works with Simple Voice Chat servers."
+
+[dependencies]
+horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
+log = "0.4"
+# The game's own audio-device crate and version, so no new build inputs for it.
+cpal = "=0.16.0"
+# Pure-Rust Opus, the version the game's lock already carries.
+rusty-opus = "=1.0.2"
+# AES-128-GCM for the voice packets.
+aes-gcm = "0.10"
+

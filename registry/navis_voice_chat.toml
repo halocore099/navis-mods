@@ -1,0 +1,28 @@
+id = "navis_voice_chat"
+kind = "native-mod"
+name = "Navi's Voice Chat"
+summary = "Proximity voice chat that works with Simple Voice Chat servers: push to talk or voice activation, voices from where players stand."
+description = """
+Proximity voice chat for Horizon that works with **Simple Voice Chat** servers (2.6 and 2.7). Part of **Navi's Mods**. Join a server that runs Simple Voice Chat and talk to the players there, whether they use Simple Voice Chat or this mod.
+
+- **Push to talk** (hold Z) or **voice activation** with an adjustable threshold; **whisper** (unbound by default), **mute** (M) and **deafen** (N).
+- Nearby players' voices come **from where they stand**: left or right of you, fading with distance.
+- **Settings panel** (J): activation, a live microphone meter with the threshold on it, microphone gain, voice volume, and the microphone and speaker devices. Not on a server, it runs a microphone test.
+- A small indicator shows your voice state, and who is talking.
+
+**Network and privacy:** on a server with Simple Voice Chat, the mod asks the server for voice chat over the game connection, then exchanges encrypted voice (AES-128-GCM) with that server's voice port over UDP. Your microphone is sent only while push to talk is held or, with voice activation, while you are louder than the threshold, never while muted or deafened. It connects to nothing else, and in single player or on servers without voice chat it sends nothing.
+
+The voice protocol is implemented from its description; no code of Simple Voice Chat is used. Sound devices are opened with the same audio crate and version the game uses, and nothing of the game is patched (no mixins), so it keeps working across Horizon builds. Groups come in 0.2.
+
+Original code and icon written for Horizon (MIT). Works with servers running [Simple Voice Chat](https://github.com/henkelmax/simple-voice-chat) by henkelmax; this mod is not affiliated with it and copies no code, textures or text from it.
+"""
+authors = ["Navitank"]
+owners = ["halocore099"]
+owner_ids = [25587727]
+license = "MIT"
+source = "https://github.com/halocore099/navis-mods/tree/main/navis_voice_chat"
+icon = "icons/navis_voice_chat.png"
+categories = ["social", "utility"]
+tags = ["voice", "voice-chat", "proximity", "simple-voice-chat", "push-to-talk", "client-side", "navis"]
+
+# [[versions]] is added once navis_voice_chat-v0.1.0 is released: version, published, game, file, sha256, changelog.

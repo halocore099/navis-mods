@@ -14,12 +14,15 @@ See what a shulker box holds right in its tooltip. Part of **Navi's Mods** for [
 
 - Client-side only; works on any server.
 - Reads only the hovered stack's own `minecraft:container` component, which the server already sends.
-- No network access, no files, no mixins. It ships as a **sandboxed WebAssembly** `.hmod`, so it runs without native-code access.
+- No network access, no files, no mixins: it uses the portable mod API only.
+- It ships as a **native** `.hmod` (Rust source the launcher compiles on your computer against the Horizon build you
+  play), so one release keeps working across Nightlies. A sandboxed WebAssembly build only loads on the exact Nightly
+  its SDK came from.
 
 ## Build
 
 ```sh
-cargo horizon-mod build --wasm
+cargo horizon-mod build
 cargo horizon-mod check target/horizon-mod/navis_shulker_tooltips.hmod
 ```
 

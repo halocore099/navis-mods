@@ -232,6 +232,16 @@ fn vanilla_lines(host: &dyn ClientHost, contents: &Contents) -> Vec<String> {
     lines
 }
 
+/// A tooltip text line in `color`.
+///
+/// Built through a function pointer, not `TooltipElement::Text(text, color)`: the mod tools read
+/// that call as a field-by-field literal of the `Text` struct, and the launcher then refuses the
+/// mod on any build where `Text` gained a field.
+fn line_element(text: Text, color: u32) -> TooltipElement {
+    let make: fn(Text, u32) -> TooltipElement = TooltipElement::Text;
+    make(text, color)
+}
+
 /// Removes vanilla's contents lines from `elements`.
 fn remove_vanilla_lines(
     host: &dyn ClientHost,
@@ -240,7 +250,8 @@ fn remove_vanilla_lines(
 ) {
     let mut expected = vanilla_lines(host, contents);
     elements.retain(|element| {
-        let TooltipElement::Text(text, _) = element else {
+        // `..`, not `_`: see `line_element`.
+        let TooltipElement::Text(text, ..) = element else {
             return true;
         };
         let line = plain(host, text);
@@ -387,7 +398,7 @@ impl Hooks for NavisShulkerTooltips {
             let empty = tr(host, "empty", "Empty", &[]);
             event
                 .elements
-                .insert(at, TooltipElement::Text(Text::literal(empty), LINE_GRAY));
+                .insert(at, line_element(Text::literal(empty), LINE_GRAY));
             return Flow::Continue;
         };
         remove_vanilla_lines(host, &contents, event.elements);
@@ -409,7 +420,7 @@ impl Hooks for NavisShulkerTooltips {
                 "Contains %s stack(s)",
                 &[stacks.to_string()],
             );
-            added.push(TooltipElement::Text(Text::literal(line), LINE_GRAY));
+            added.push(line_element(Text::literal(line), LINE_GRAY));
         }
 
         // Key hints for what is not on screen yet.
@@ -427,7 +438,7 @@ impl Hooks for NavisShulkerTooltips {
             let what = tr(host, key, english, &[]);
             let line = colored(keys, "gold").append(colored(&format!(": {what}"), "gray"));
             // `u32::MAX`: each part keeps its own colour.
-            added.push(TooltipElement::Text(line, u32::MAX));
+            added.push(line_element(line, u32::MAX));
         }
 
         for (i, element) in added.into_iter().enumerate() {

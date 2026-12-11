@@ -51,7 +51,9 @@ jobs:
       - name: Install the SDK's Rust toolchain
         working-directory: ${{ steps.tag.outputs.id }}
         run: |
-          sdk=$(sed -n 's/^sdk = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          # The pinned build: a native mod's [native] horizon, else Cargo.toml's sdk.
+          sdk=$(sed -n 's/^horizon = "\(.*\)"/\1/p' horizon-mod.toml | head -n1)
+          [ -n "$sdk" ] || sdk=$(sed -n 's/^sdk = "\(.*\)"/\1/p' Cargo.toml | head -n1)
           rust=$(curl -fsSL "https://github.com/horizon-rust/horizon/releases/download/sdk-$sdk/sdk.json" \
             | python3 -c 'import json,sys; print(json.load(sys.stdin)["toolchain"]["rust"])')
           echo "SDK $sdk wants Rust $rust"
@@ -60,7 +62,12 @@ jobs:
       - name: Build and check
         working-directory: ${{ steps.tag.outputs.id }}
         run: |
-          cargo horizon-mod build --wasm
+          # A mod with a [native] table ships as Rust source the launcher compiles; any other as mod.wasm.
+          if grep -q '^\[native\]' horizon-mod.toml; then
+            cargo horizon-mod build
+          else
+            cargo horizon-mod build --wasm
+          fi
           cargo horizon-mod check "target/horizon-mod/${{ steps.tag.outputs.id }}.hmod"
           cp "target/horizon-mod/${{ steps.tag.outputs.id }}.hmod" "../${{ steps.tag.outputs.file }}"
 

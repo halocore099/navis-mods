@@ -1,6 +1,6 @@
 id = "navis_shulker_tooltips"
 name = "Navi's Shulker Tooltips"
-version = "0.1.1"
+version = "0.2.0"
 description = "See inside shulker boxes right in their tooltip: a merged view by default, Shift for the real slots, tinted in the box's colour."
 authors = ["Navitank"]
 license = "MIT"
@@ -8,6 +8,9 @@ api = "0.2"
 side = "client"
 capabilities = ["registries"]
 
-[wasm]
-sha512 = "61161732f6cc8f07a1c8117ff31a9ab6d0ef97a64f2fbc886398af5f7004b0171c6fe9ce656be43821010fb63a023c8f9074be27d9ef3eb3470302c68ed1827f"
-toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"
+# A native mod: the launcher compiles src/ on the player's machine against the game they play.
+# Native rather than wasm so it loads on any Horizon build, not only the Nightly whose SDK built it.
+[native]
+game = "26.3"
+horizon = "f1bb66f353cf67f2aa4665293fc75c8d91186fc7"
+mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"

@@ -1,5 +1,5 @@
 id = "navis_shulker_tooltips"
-kind = "mod"
+kind = "native-mod"
 name = "Navi's Shulker Tooltips"
 summary = "See inside shulker boxes in their tooltip: a vanilla-style panel tinted in the box's colour, merged by default, Shift for the real slots."
 description = """
@@ -10,7 +10,7 @@ See what a shulker box holds without placing it. Part of **Navi's Mods**.
 - A setting shows the preview only while Shift is held instead (Alt+Shift for the slot layout), with a "Contains N stack(s)" line and key hints until then; another turns the box colour off.
 - Replaces vanilla's "64 x Oak Log … and N more…" text list.
 
-Client-side only and works on any server. It reads only the hovered stack's own `minecraft:container` component, which the server already sends. No network access, no files and no mixins: it is a sandboxed WebAssembly mod.
+Client-side only and works on any server. It reads only the hovered stack's own `minecraft:container` component, which the server already sends. No network access, no files and no mixins: it uses the portable mod API only, and the launcher compiles it against the Horizon build you play.
 
 Original code written for Horizon (MIT). The panel style is inspired by [ShulkerBoxTooltip](https://github.com/MisterPeModder/ShulkerBoxTooltip) (MIT) by MisterPeModder; this mod copies no code, textures or text from it or any other mod, and is not affiliated with it.
 """

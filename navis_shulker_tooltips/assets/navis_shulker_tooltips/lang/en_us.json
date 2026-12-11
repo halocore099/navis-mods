@@ -1,0 +1,15 @@
+{
+  "navis_shulker_tooltips.summary": "{used}/{capacity} slots · {items} items",
+  "navis_shulker_tooltips.hint.shift_slots": "Shift: slot view",
+  "navis_shulker_tooltips.hint.shift_compact": "Shift: merged view",
+  "navis_shulker_tooltips.hint.shift_to_view": "Hold Shift to see inside",
+  "navis_shulker_tooltips.setting.view": "Preview",
+  "navis_shulker_tooltips.setting.view.compact": "Merged (Shift: slots)",
+  "navis_shulker_tooltips.setting.view.slots": "Slots (Shift: merged)",
+  "navis_shulker_tooltips.setting.view.shift_only": "Only while Shift is held",
+  "navis_shulker_tooltips.setting.view.tooltip": "Merged adds up identical stacks, largest first. Slots shows the box exactly as it is laid out.",
+  "navis_shulker_tooltips.setting.vanilla_list": "Vanilla item list",
+  "navis_shulker_tooltips.setting.vanilla_list.hide": "Hide (the preview replaces it)",
+  "navis_shulker_tooltips.setting.vanilla_list.keep": "Keep",
+  "navis_shulker_tooltips.setting.vanilla_list.tooltip": "Vanilla lists the first few items as text under the name."
+}

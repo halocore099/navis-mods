@@ -40,8 +40,14 @@ const SHULKER_SLOTS: usize = 27;
 /// Vanilla lists this many stacks as text before its "and N more..." line.
 const VANILLA_LISTED: usize = 5;
 
-/// Tooltip line colours, packed `0xRRGGBBAA` as `TooltipElement::Text` takes them.
-const LINE_GRAY: u32 = 0xAAAA_AAFF;
+/// Vanilla's grey for tooltip lines, as `TooltipElement::Text` takes a colour: the bytes
+/// `[r, g, b, a]` read little-endian, so `0xAABBGGRR` (not the `0xAARRGGBB` that `fill` takes).
+const LINE_GRAY: u32 = rgba(0xAA, 0xAA, 0xAA, 0xFF);
+
+/// A colour packed as `TooltipElement::Text` reads it.
+const fn rgba(r: u8, g: u8, b: u8, a: u8) -> u32 {
+    u32::from_le_bytes([r, g, b, a])
+}
 
 /// Undyed shulker box tint, `0xRRGGBB`.
 const PLAIN_TINT: u32 = 0x8E_6A9A;
@@ -316,7 +322,13 @@ impl ItemPart for ShulkerPreview {
         let grid = contents.grid(full);
         let [w, h] = grid.panel_size();
         draw_panel(draw, [origin[0], origin[1], w, h], tint);
-        for cell in 0..grid.cells() {
+        // The slot view shows every slot, free ones included; the merged view only what is there.
+        let shown = if full {
+            grid.cells()
+        } else {
+            contents.merged().len()
+        };
+        for cell in 0..shown {
             let [x, y] = grid.cell_origin(cell, origin);
             draw_slot(draw, x, y, tint);
         }

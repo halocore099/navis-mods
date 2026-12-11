@@ -1,9 +1,11 @@
 id = "navis_shulker_tooltips"
 name = "Navi's Shulker Tooltips"
-version = "0.2.0"
+version = "0.2.1"
 description = "See inside shulker boxes right in their tooltip: a merged view by default, Shift for the real slots, tinted in the box's colour."
 authors = ["Navitank"]
 license = "MIT"
+homepage = "https://github.com/halocore099/navis-mods/tree/main/navis_shulker_tooltips"
+issues = "https://github.com/halocore099/navis-mods/issues"
 api = "0.2"
 side = "client"
 capabilities = ["registries"]

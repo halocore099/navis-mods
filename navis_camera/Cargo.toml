@@ -1,0 +1,10 @@
+[package]
+name = "mod-navis_camera"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Navi's Camera: zoom, camera distance, detached camera, custom perspectives, cinematic tuning, smoothing."
+
+[dependencies]
+horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
+log = "0.4"

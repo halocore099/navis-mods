@@ -46,5 +46,15 @@
   "navis_camera.readout.cinematic_on": "Cinematic camera on",
   "navis_camera.readout.cinematic_off": "Cinematic camera off",
   "navis_camera.readout.zoom": "Zoom %s×",
-  "navis_camera.readout.distance": "Camera distance %s"
+  "navis_camera.readout.distance": "Camera distance %s",
+  "navis_camera.key.panel": "Camera settings panel",
+  "navis_camera.panel.title": "Navi's Camera",
+  "navis_camera.panel.tab.zoom": "Zoom",
+  "navis_camera.panel.tab.distance": "Distance",
+  "navis_camera.panel.tab.view_1": "View 1",
+  "navis_camera.panel.tab.view_2": "View 2",
+  "navis_camera.panel.tab.cinematic": "Cinema",
+  "navis_camera.panel.peek": "Peek",
+  "navis_camera.panel.show": "Show",
+  "navis_camera.panel.reset": "Reset tab"
 }

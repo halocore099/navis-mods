@@ -10,10 +10,14 @@
 //!   side, yaw and pitch sliders, kept out of walls. Scroll with the distance key to move it.
 //! * **Cinematic camera** (F8): the game's smooth turning, with its own mouse sensitivity.
 //! * **Movement smoothing**: a slider that eases the camera's position, from off to heavy.
+//! * **Settings panel** (K): a tab per tool over the running game, with the camera previewing
+//!   each tab's settings while they are dragged.
 //!
 //! It only moves the picture and the mouse's turning speed: no network, no files, no mixins.
 
 mod maths;
+mod panel;
+mod specs;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -23,15 +27,17 @@ use mod_api::{
     CalculatePlayerTurnEvent, CameraDistanceEvent, CameraPoseEvent, CameraType,
     CameraTypeCycleEvent, ClientHost, ClientTickPreEvent, ComputeFovEvent, Flow, Hooks,
     KeyRegistration, MouseScrollingEvent, Registrar, RegistrationContext, RenderGuiPostEvent,
-    SettingSpec,
+    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
+    ScreenMouseDraggedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
+    ScreenTransparentBackgroundEvent, SettingSpec,
 };
 
 use crate::maths::{
-    Perspective, ZOOM_MAX, ZOOM_MIN, distance_after_scroll, ease_alpha, lerp3, pull_back,
-    sensitivity_for, zoom_after_scroll,
+    Perspective, distance_after_scroll, ease_alpha, lerp3, pull_back, sensitivity_for,
+    zoom_after_scroll,
 };
 
-const MOD_ID: &str = "navis_camera";
+pub(crate) const MOD_ID: &str = "navis_camera";
 
 // Keys, by their id within this mod.
 const KEY_ZOOM: &str = "zoom";
@@ -39,17 +45,16 @@ const KEY_DISTANCE: &str = "distance";
 const KEY_DETACH: &str = "detach";
 const KEY_PERSPECTIVE: [&str; 2] = ["perspective_1", "perspective_2"];
 const KEY_CINEMATIC: &str = "cinematic";
+const KEY_PANEL: &str = "panel";
 
-// Settings.
-const S_ZOOM: &str = "zoom_level";
-const S_ZOOM_SMOOTH: &str = "zoom_smooth";
-const S_DISTANCE: &str = "third_person_distance";
-const S_MAX_DISTANCE: &str = "max_distance";
-const S_ALLOW_DETACH: &str = "allow_detach";
-const S_CINEMATIC_SENSITIVITY: &str = "cinematic_sensitivity";
-const S_SMOOTHING: &str = "smoothing";
-/// Per perspective: `p1_distance`, `p2_height`, ...
-const PERSPECTIVE_FIELDS: [&str; 5] = ["distance", "height", "side", "yaw", "pitch"];
+// Settings (their ranges and defaults are in `specs`).
+const S_ZOOM: &str = specs::ZOOM;
+const S_ZOOM_SMOOTH: &str = specs::ZOOM_SMOOTH;
+const S_DISTANCE: &str = specs::DISTANCE;
+const S_MAX_DISTANCE: &str = specs::MAX_DISTANCE;
+const S_ALLOW_DETACH: &str = specs::ALLOW_DETACH;
+const S_CINEMATIC_SENSITIVITY: &str = specs::CINEMATIC_SENSITIVITY;
+const S_SMOOTHING: &str = specs::SMOOTHING;
 
 /// Gap kept between a custom camera and a wall, in blocks.
 const WALL_MARGIN: f64 = 0.25;
@@ -76,6 +81,8 @@ struct State {
     /// The eased camera position for movement smoothing.
     smoothed: Option<[f64; 3]>,
     cinematic: bool,
+    /// The camera type from before the settings panel switched to third person for its preview.
+    preview_previous: Option<CameraType>,
     /// A short line shown above the hotbar, and when it was set.
     readout: Option<(String, Instant)>,
 }
@@ -89,6 +96,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     previous_type: None,
     smoothed: None,
     cinematic: false,
+    preview_previous: None,
     readout: None,
 });
 
@@ -105,26 +113,18 @@ fn tr(host: &dyn ClientHost, key: &str, english: &str, arg: &str) -> String {
         .replace("%s", arg)
 }
 
-fn number(host: &dyn ClientHost, key: &str, default: f64) -> f64 {
-    host.setting_f64(key)
-        .filter(|v| v.is_finite())
-        .unwrap_or(default)
+/// A number setting now: being dragged on the panel, saved, or its default.
+fn number(host: &dyn ClientHost, key: &str) -> f64 {
+    panel::range_value(host, key)
 }
 
 fn max_distance(host: &dyn ClientHost) -> f64 {
-    number(host, S_MAX_DISTANCE, 8.0)
+    number(host, S_MAX_DISTANCE)
 }
 
 /// Custom perspective `index` as its settings describe it, its distance capped like the rest.
 fn perspective(host: &dyn ClientHost, index: usize) -> Perspective {
-    let defaults = DEFAULTS[index];
-    let get = |field: usize| {
-        number(
-            host,
-            &perspective_key(index, PERSPECTIVE_FIELDS[field]),
-            defaults[field],
-        )
-    };
+    let get = |field: usize| number(host, specs::PERSPECTIVE[index][field]);
     Perspective {
         distance: get(0).min(max_distance(host)),
         height: get(1),
@@ -134,13 +134,12 @@ fn perspective(host: &dyn ClientHost, index: usize) -> Perspective {
     }
 }
 
-fn perspective_key(index: usize, field: &str) -> String {
-    format!("p{}_{field}", index + 1)
+/// The custom perspective the settings panel is previewing, if a view tab is open.
+fn preview_view() -> Option<usize> {
+    panel::preview()
+        .filter(|tab| (specs::TAB_VIEW..specs::TAB_VIEW + 2).contains(tab))
+        .map(|tab| tab - specs::TAB_VIEW)
 }
-
-/// The perspectives' defaults, in `PERSPECTIVE_FIELDS` order: over the right shoulder, and a
-/// portrait from the front.
-const DEFAULTS: [[f64; 5]; 2] = [[3.0, 0.25, 1.0, 0.0, 0.0], [3.0, 0.0, 0.0, 180.0, 10.0]];
 
 fn is_third_person(camera: CameraType) -> bool {
     !matches!(camera, CameraType::FirstPerson)
@@ -172,25 +171,18 @@ fn register_key(r: &mut dyn Registrar, id: &str, key: &str) {
     r.register_key_mapping(KeyRegistration::new(id, key).label(&format!("{MOD_ID}.key.{id}")));
 }
 
-fn range(r: &mut dyn Registrar, key: &str, (min, max, step, default): (f64, f64, f64, f64)) {
-    let _ = r.register_setting(
-        SettingSpec::range(
-            key,
-            format!("{MOD_ID}.setting.{key}"),
+fn register_setting(r: &mut dyn Registrar, spec: &specs::Spec) {
+    let label = format!("{MOD_ID}.setting.{}", spec.key);
+    let setting = match spec.kind {
+        specs::Kind::Range {
             min,
             max,
             step,
             default,
-        )
-        .tooltip(format!("{MOD_ID}.setting.{key}.tooltip")),
-    );
-}
-
-fn toggle(r: &mut dyn Registrar, key: &str, default: bool) {
-    let _ = r.register_setting(
-        SettingSpec::toggle(key, format!("{MOD_ID}.setting.{key}"), default)
-            .tooltip(format!("{MOD_ID}.setting.{key}.tooltip")),
-    );
+        } => SettingSpec::range(spec.key, label, min, max, step, default),
+        specs::Kind::Toggle { default } => SettingSpec::toggle(spec.key, label, default),
+    };
+    let _ = r.register_setting(setting.tooltip(format!("{MOD_ID}.setting.{}.tooltip", spec.key)));
 }
 
 #[derive(Default)]
@@ -206,25 +198,9 @@ impl Hooks for NavisCamera {
         register_key(r, KEY_PERSPECTIVE[1], "key.keyboard.f7");
         register_key(r, KEY_CINEMATIC, "key.keyboard.f8");
 
-        range(r, S_ZOOM, (ZOOM_MIN, ZOOM_MAX, 0.1, 4.0));
-        toggle(r, S_ZOOM_SMOOTH, true);
-        range(r, S_DISTANCE, (1.0, 100.0, 0.5, 4.0));
-        range(r, S_MAX_DISTANCE, (4.0, 100.0, 1.0, 8.0));
-        toggle(r, S_ALLOW_DETACH, false);
-        range(r, S_CINEMATIC_SENSITIVITY, (0.05, 1.0, 0.05, 0.3));
-        range(r, S_SMOOTHING, (0.0, 0.95, 0.05, 0.0));
-        let bounds = [
-            (1.0, 100.0, 0.5),
-            (-2.0, 4.0, 0.25),
-            (-4.0, 4.0, 0.25),
-            (-180.0, 180.0, 15.0),
-            (-60.0, 60.0, 5.0),
-        ];
-        for (index, defaults) in DEFAULTS.iter().enumerate() {
-            for (field, (min, max, step)) in bounds.iter().enumerate() {
-                let key = perspective_key(index, PERSPECTIVE_FIELDS[field]);
-                range(r, &key, (*min, *max, *step, defaults[field]));
-            }
+        register_key(r, KEY_PANEL, "key.keyboard.k");
+        for spec in &specs::SPECS {
+            register_setting(r, spec);
         }
         log::info!("Navi's Camera loaded");
     }
@@ -238,7 +214,27 @@ impl Hooks for NavisCamera {
             state.perspective = None;
             state.previous_type = None;
             state.smoothed = None;
+            state.preview_previous = None;
             return;
+        }
+        drop(state);
+        let preview = tick_panel(host);
+        let mut state = crate::state();
+        // A tab that previews a third-person camera switches to one while the panel is open.
+        let wants_third =
+            preview.is_some_and(|tab| tab == specs::TAB_DISTANCE || preview_view().is_some());
+        if wants_third
+            && state.preview_previous.is_none()
+            && state.detached.is_none()
+            && state.perspective.is_none()
+        {
+            let now = host.camera_type();
+            state.preview_previous = Some(now);
+            if !is_third_person(now) {
+                host.set_camera_type(CameraType::ThirdPersonBack);
+            }
+        } else if !wants_third && let Some(previous) = state.preview_previous.take() {
+            host.set_camera_type(previous);
         }
         while host.consume_click(MOD_ID, KEY_DETACH) {
             if state.detached.is_some() {
@@ -312,8 +308,8 @@ impl Hooks for NavisCamera {
         }
         let mut state = state();
         if host.is_down(MOD_ID, KEY_ZOOM) {
-            let zoom = zoom_after_scroll(number(host, S_ZOOM, 4.0), steps);
-            host.set_setting(MOD_ID, S_ZOOM, &format!("{:.1}", maths::snap(zoom, 0.1)));
+            let zoom = zoom_after_scroll(number(host, S_ZOOM), steps);
+            host.set_setting(MOD_ID, S_ZOOM, &specs::format(zoom, 0.1));
             let text = tr(host, "readout.zoom", "Zoom %s×", &format!("{zoom:.1}"));
             show(&mut state, text);
             return Flow::Cancel;
@@ -321,13 +317,13 @@ impl Hooks for NavisCamera {
         if host.is_down(MOD_ID, KEY_DISTANCE) && state.detached.is_none() {
             let max = max_distance(host);
             let key = match state.perspective {
-                Some(index) => perspective_key(index, "distance"),
-                None if is_third_person(host.camera_type()) => S_DISTANCE.to_string(),
+                Some(index) => specs::PERSPECTIVE[index][0],
+                None if is_third_person(host.camera_type()) => S_DISTANCE,
                 None => return Flow::Continue,
             };
-            let now = number(host, &key, 4.0).min(max);
+            let now = number(host, key).min(max);
             let distance = distance_after_scroll(now, steps, max);
-            host.set_setting(MOD_ID, &key, &format!("{:.1}", maths::snap(distance, 0.5)));
+            host.set_setting(MOD_ID, key, &specs::format(distance, 0.5));
             let text = tr(
                 host,
                 "readout.distance",
@@ -343,19 +339,22 @@ impl Hooks for NavisCamera {
     /// The third-person distance; 0 while this mod places the camera itself, so the game hands
     /// `camera_pose` the eyes.
     fn camera_distance(&self, host: &dyn ClientHost, event: &mut CameraDistanceEvent<'_>) {
+        let view = preview_view();
         let state = state();
-        if state.detached.is_some() || state.perspective.is_some() {
+        if state.detached.is_some() || state.perspective.or(view).is_some() {
             event.distance = 0.0;
             return;
         }
         // The game's 4 blocks, scaled by the player's size and mount; keep that scale.
         let scale = f64::from(event.distance) / 4.0;
-        let wanted = number(host, S_DISTANCE, 4.0).min(max_distance(host));
+        let wanted = number(host, S_DISTANCE).min(max_distance(host));
         event.distance = (wanted * scale) as f32;
     }
 
     /// Where the picture is drawn from: detached, a custom perspective, then smoothing.
     fn camera_pose(&self, host: &dyn ClientHost, event: &mut CameraPoseEvent<'_>) {
+        let preview = panel::preview();
+        let view = preview_view();
         let mut state = state();
         let now = Instant::now();
         let dt = state
@@ -365,8 +364,10 @@ impl Hooks for NavisCamera {
         state.last_frame = Some(now);
 
         // Zoom eases once a frame; `compute_fov` applies it.
-        let wanted = if host.playing() && host.is_down(MOD_ID, KEY_ZOOM) {
-            number(host, S_ZOOM, 4.0)
+        let wanted = if preview == Some(specs::TAB_ZOOM)
+            || (host.playing() && host.is_down(MOD_ID, KEY_ZOOM))
+        {
+            number(host, S_ZOOM)
         } else {
             1.0
         };
@@ -390,7 +391,7 @@ impl Hooks for NavisCamera {
         }
 
         let mut target = *event.position;
-        if let Some(index) = state.perspective {
+        if let Some(index) = state.perspective.or(view) {
             // The game drew at distance 0: this is the eyes, looking where the player looks.
             let eye = *event.position;
             let p = perspective(host, index);
@@ -401,7 +402,7 @@ impl Hooks for NavisCamera {
             event.pitch = pitch;
         }
 
-        let retention = number(host, S_SMOOTHING, 0.0);
+        let retention = number(host, S_SMOOTHING);
         let position = match state.smoothed {
             Some(previous) if retention > 0.0 => lerp3(previous, target, ease_alpha(retention, dt)),
             _ => target,
@@ -423,11 +424,83 @@ impl Hooks for NavisCamera {
         let state = state();
         if state.cinematic {
             event.cinematic_camera_enabled = true;
-            event.mouse_sensitivity = number(host, S_CINEMATIC_SENSITIVITY, 0.3);
+            event.mouse_sensitivity = number(host, S_CINEMATIC_SENSITIVITY);
         }
         if state.zoom > 1.0 {
             event.mouse_sensitivity = sensitivity_for(event.mouse_sensitivity, state.zoom);
         }
+    }
+
+    fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
+        if is_panel(host) {
+            panel::draw(host, &mut *event.draw, event.screen.mouse);
+        }
+    }
+
+    /// No dark backdrop behind the panel: the world behind it is the preview.
+    fn screen_transparent_background(
+        &self,
+        host: &dyn ClientHost,
+        _: &mut ScreenTransparentBackgroundEvent<'_>,
+    ) -> Flow {
+        if is_panel(host) {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+
+    fn screen_mouse_button_pressed_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenMouseButtonPressedPreEvent<'_>,
+    ) -> Flow {
+        let taken = is_panel(host)
+            && panel::mouse_pressed(host, event.screen.mouse, event.button, event.modifiers);
+        if taken { Flow::Cancel } else { Flow::Continue }
+    }
+
+    fn screen_mouse_dragged_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenMouseDraggedPreEvent<'_>,
+    ) -> Flow {
+        let taken = is_panel(host) && panel::mouse_dragged(host, event.screen.mouse, event.button);
+        if taken { Flow::Cancel } else { Flow::Continue }
+    }
+
+    fn screen_mouse_button_released_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
+    ) -> Flow {
+        let taken = is_panel(host) && panel::mouse_released(host, event.button);
+        if taken { Flow::Cancel } else { Flow::Continue }
+    }
+
+    fn screen_mouse_scrolled_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenMouseScrolledPreEvent<'_>,
+    ) -> Flow {
+        let taken = is_panel(host)
+            && event.scroll[1] != 0.0
+            && panel::mouse_scrolled(host, event.screen.mouse, event.scroll[1]);
+        if taken { Flow::Cancel } else { Flow::Continue }
+    }
+
+    /// The panel key closes the panel again.
+    fn screen_key_pressed_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenKeyPressedPreEvent<'_>,
+    ) -> Flow {
+        let bound = host.mod_key(MOD_ID, KEY_PANEL).map(|(key, _)| key);
+        if is_panel(host) && bound.as_deref() == Some(event.key) {
+            panel::panel().close_requested = true;
+            return Flow::Cancel;
+        }
+        Flow::Continue
     }
 
     /// The scroll readout, above the hotbar.
@@ -449,6 +522,29 @@ impl Hooks for NavisCamera {
         let at = [(w - width) / 2.0, h - 72.0];
         event.draw.text(text, at, (alpha << 24) | 0x00FF_FFFF, true);
     }
+}
+
+/// Whether this mod's settings panel is the open screen.
+fn is_panel(host: &dyn ClientHost) -> bool {
+    host.mod_screen() == Some(MOD_ID)
+}
+
+/// The panel's part of a client tick: finish a requested close, notice a close by Escape, open
+/// it on its key. Answers the tab to preview.
+fn tick_panel(host: &mut dyn ClientHost) -> Option<usize> {
+    if panel::panel().close_requested {
+        host.mod_screen_close(MOD_ID);
+    }
+    let open = is_panel(&*host);
+    if panel::panel().open && !open {
+        panel::closed(&*host);
+    }
+    while host.consume_click(MOD_ID, KEY_PANEL) {
+        if !is_panel(&*host) && host.mod_screen_open(MOD_ID) {
+            panel::panel().open = true;
+        }
+    }
+    panel::preview()
 }
 
 /// `to`, or where the way from `from` to `to` first meets a block's collision box, a little short

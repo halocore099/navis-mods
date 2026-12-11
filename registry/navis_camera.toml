@@ -12,6 +12,8 @@ Six camera tools for the client. Part of **Navi's Mods**.
 - **Cinematic camera** (F8): the game's smooth turning, with its own mouse sensitivity.
 - **Movement smoothing**: eases the camera's position as you move, from off to heavy.
 
+- **Settings panel** (K): a vanilla-style window with a tab per tool over the running game; the camera previews the open tab while you drag its sliders, and Peek hides the panel to look at the result.
+
 Every key can be changed under Controls and every number in the mod's settings; values set with the scroll wheel are kept there.
 
 **Multiplayer warning:** a detached camera and a far third-person camera can see around corners, and some servers don't allow that or may flag it. Both are limited by default (the detached camera is off and cameras stay within 8 blocks). Check a server's rules before turning the detached camera on or raising *Max camera distance*.

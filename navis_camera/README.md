@@ -10,9 +10,18 @@ Six camera tools for the client. Part of **Navi's Mods** for [Horizon](https://g
 | Custom perspectives | **F6**, **F7** | Two cameras of your own around you: distance, height, side, turn and tilt sliders. Over the shoulder and a front portrait to start. Kept out of walls; scroll with the distance key to move them. F5 leaves them. |
 | Cinematic camera | **F8** | The game's smooth turning, with its own mouse sensitivity slider. |
 | Movement smoothing | (setting) | Eases the camera's position as you move, from 0 (off) to heavy. |
+| Settings panel | **K** | A tab per tool over the running game, previewing each change live (below). |
 
-Every key can be changed under Options → Controls, and every number under Mods → Navi's Camera → Config. Values
-changed with the scroll wheel are kept there too.
+## Settings panel
+
+Press **K** in game for the camera's own panel: a vanilla-style window on the right of the screen with a tab per tool
+(Zoom, Distance, View 1, View 2, Cinema). The game keeps running behind it and the camera previews the open tab, so
+dragging a slider shows its effect at once: the Zoom tab zooms, the Distance tab switches to third person, the View
+tabs show that perspective. **Peek** hides the panel to look at the result, **Reset tab** puts the tab back to its
+defaults, and **Done**, Escape or K close it. Values are kept when you let go of a slider.
+
+Every key can be changed under Options → Controls, and every setting is also in Mods → Navi's Camera → Config.
+Values changed with the scroll wheel are kept there too.
 
 ## Multiplayer
 

@@ -24,9 +24,9 @@ categories = ["utility", "storage"]
 tags = ["shulker", "tooltip", "preview", "inventory", "qol", "client-side", "navis"]
 
 [[versions]]
-version = "0.1.0"
+version = "0.2.1"
 published = "2026-12-11"
 game = "26.3"
-file = "navis_shulker_tooltips-0.1.0.hmod"
-sha256 = "0b28e20b9fe1c4d6236ff176f40701c0893c6147eb5b20ba45f16180403627ea"
-changelog = "First release. Built for Nightly 2026-11-22 · f1bb66f."
+file = "navis_shulker_tooltips-0.2.1.hmod"
+sha256 = "3fd75827dc859b089a8a10343fa404e9262d11a58f31ecd58a085ed20455aa81"
+changelog = "First listed version. A native mod on the portable mod API (no mixins, no internals), so the launcher compiles it against the build you play; tested on Nightly 2026-12-06 (11cd443)."

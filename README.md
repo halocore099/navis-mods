@@ -5,6 +5,7 @@ Client-side quality-of-life mods for [Horizon](https://github.com/horizon-rust/h
 | Mod | What it does | Kind |
 |---|---|---|
 | [Navi's Shulker Tooltips](navis_shulker_tooltips) | See inside shulker boxes in their tooltip: merged or slot view, tinted | native (mod API only, no mixins) |
+| [Navi's Hotbar Keys](navis_hotbar_keys) | The key bound to each hotbar slot, on the slot | native (mod API only, no mixins) |
 
 Each folder is its own mod project with its own `horizon-mod.toml`. Build one with `cargo horizon-mod build` (native)
 or `cargo horizon-mod build --wasm` (wasm) from inside its folder. Releases are tagged `<mod id>-v<version>` and published to the

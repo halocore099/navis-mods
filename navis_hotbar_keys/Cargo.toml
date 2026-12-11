@@ -1,0 +1,10 @@
+[package]
+name = "mod-navis_hotbar_keys"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Navi's Hotbar Keys: the key bound to each hotbar slot, on the slot."
+
+[dependencies]
+horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
+log = "0.4"

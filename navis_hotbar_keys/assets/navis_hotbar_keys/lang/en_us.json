@@ -1,0 +1,15 @@
+{
+  "navis_hotbar_keys.setting.show": "Show keys",
+  "navis_hotbar_keys.setting.show.always": "Always",
+  "navis_hotbar_keys.setting.show.changed": "Only changed keys",
+  "navis_hotbar_keys.setting.show.tooltip": "Always labels every hotbar slot. Only changed keys labels just the slots whose key is not the usual 1 to 9.",
+  "navis_hotbar_keys.setting.corner": "Label corner",
+  "navis_hotbar_keys.setting.corner.top_left": "Top left",
+  "navis_hotbar_keys.setting.corner.top_right": "Top right",
+  "navis_hotbar_keys.setting.corner.tooltip": "Which corner of the slot the key label sits in. The bottom corners are left to the item count.",
+  "navis_hotbar_keys.setting.size": "Label size",
+  "navis_hotbar_keys.setting.size.auto": "Automatic",
+  "navis_hotbar_keys.setting.size.small": "Small (pixel font)",
+  "navis_hotbar_keys.setting.size.normal": "Normal (game text)",
+  "navis_hotbar_keys.setting.size.tooltip": "Automatic uses the game's text for keys of one or two characters and a small pixel font for longer ones, so every label stays inside its slot. Small and Normal always use one or the other."
+}

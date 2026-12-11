@@ -11,3 +11,10 @@ from inside its folder. Releases are tagged `<mod id>-v<version>` and published 
 [Horizon mod registry](https://github.com/horizon-rust/horizon-mods).
 
 All mods are MIT licensed, original code, and copy no code, assets or text from other mods.
+
+## Releasing
+
+Push a tag named `<mod id>-v<version>` (for example `navis_shulker_tooltips-v0.1.0`). The
+[release workflow](.github/workflows/release.yml) builds that mod with `cargo horizon-mod build --wasm`, checks it, and
+publishes `<mod id>-<version>.hmod` as a GitHub release with its SHA-256 in the notes. The tag's version must match the
+mod's `horizon-mod.toml`.

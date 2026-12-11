@@ -1,0 +1,83 @@
+# Builds one mod and publishes it as a GitHub release when its tag is pushed.
+# Tag format: <mod id>-v<version>, e.g. navis_shulker_tooltips-v0.1.0
+# The tag's version must match `version` in that mod's horizon-mod.toml.
+name: release
+
+on:
+  push:
+    tags: ["*-v*"]
+
+permissions:
+  contents: write
+
+env:
+  # The Horizon commit whose cargo-horizon-mod builds and checks packages (the registry's checker revision).
+  HORIZON_TOOL_REV: 11cd4438f756aa5ed1fb90802dfde0cf7a9e38be
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the tag
+        id: tag
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          id="${tag%-v*}"
+          version="${tag##*-v}"
+          if [ ! -f "$id/horizon-mod.toml" ]; then
+            echo "::error::no mod folder '$id' for tag $tag"; exit 1
+          fi
+          manifest_version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$id/horizon-mod.toml" | head -n1)
+          if [ "$manifest_version" != "$version" ]; then
+            echo "::error::tag version $version != $id/horizon-mod.toml version $manifest_version"; exit 1
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "file=$id-$version.hmod" >> "$GITHUB_OUTPUT"
+
+      - name: Cache cargo-horizon-mod
+        id: tool
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-horizon-mod
+          key: cargo-horizon-mod-${{ env.HORIZON_TOOL_REV }}
+
+      - name: Install cargo-horizon-mod
+        if: steps.tool.outputs.cache-hit != 'true'
+        run: cargo install --locked --git https://github.com/horizon-rust/horizon --rev "$HORIZON_TOOL_REV" cargo-horizon-mod
+
+      - name: Install the SDK's Rust toolchain
+        working-directory: ${{ steps.tag.outputs.id }}
+        run: |
+          sdk=$(sed -n 's/^sdk = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          rust=$(curl -fsSL "https://github.com/horizon-rust/horizon/releases/download/sdk-$sdk/sdk.json" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["toolchain"]["rust"])')
+          echo "SDK $sdk wants Rust $rust"
+          rustup toolchain install "$rust" --profile minimal --target wasm32-unknown-unknown --component rust-src
+
+      - name: Build and check
+        working-directory: ${{ steps.tag.outputs.id }}
+        run: |
+          cargo horizon-mod build --wasm
+          cargo horizon-mod check "target/horizon-mod/${{ steps.tag.outputs.id }}.hmod"
+          cp "target/horizon-mod/${{ steps.tag.outputs.id }}.hmod" "../${{ steps.tag.outputs.file }}"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ID: ${{ steps.tag.outputs.id }}
+          VERSION: ${{ steps.tag.outputs.version }}
+          FILE: ${{ steps.tag.outputs.file }}
+        run: |
+          sha=$(sha256sum "$FILE" | cut -d' ' -f1)
+          name=$(sed -n 's/^name = "\(.*\)"/\1/p' "$ID/horizon-mod.toml" | head -n1)
+          {
+            echo "$name $VERSION, built by CI from this tag's source."
+            echo
+            echo "SHA-256 of \`$FILE\`:"
+            echo
+            echo "\`$sha\`"
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" "$FILE" --title "$name $VERSION" --notes-file notes.md --verify-tag

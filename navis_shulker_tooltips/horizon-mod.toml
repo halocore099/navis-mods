@@ -1,6 +1,6 @@
 id = "navis_shulker_tooltips"
 name = "Navi's Shulker Tooltips"
-version = "0.1.0"
+version = "0.1.1"
 description = "See inside shulker boxes right in their tooltip: a merged view by default, Shift for the real slots, tinted in the box's colour."
 authors = ["Navitank"]
 license = "MIT"
@@ -9,5 +9,5 @@ side = "client"
 capabilities = ["registries"]
 
 [wasm]
-sha512 = "204fb1232c8e6c39c768679e6130c22f11dedced1e86b100e97590b5a3ac2fe5ffb541e24cc52b57e6f42846b4705ef99480efb051e7dc0ebfcb8e05db45b760"
+sha512 = "61161732f6cc8f07a1c8117ff31a9ab6d0ef97a64f2fbc886398af5f7004b0171c6fe9ce656be43821010fb63a023c8f9074be27d9ef3eb3470302c68ed1827f"
 toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"

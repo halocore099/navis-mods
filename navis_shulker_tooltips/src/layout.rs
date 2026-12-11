@@ -4,8 +4,8 @@
 pub const SLOT: f32 = 18.0;
 /// Slots per row.
 pub const COLUMNS: usize = 9;
-/// Padding between the panel's edge and its slots.
-pub const PAD: f32 = 2.0;
+/// Inset between the panel's edge and its slots, as in a vanilla container screen.
+pub const PAD: f32 = 7.0;
 /// Space kept under the panel before the next tooltip line.
 pub const GAP_BELOW: f32 = 3.0;
 
@@ -57,11 +57,6 @@ impl Grid {
     }
 }
 
-/// Container sizes that are not a shulker box: whole rows of nine, at least three.
-pub fn round_up_rows(slots: usize) -> usize {
-    slots.div_ceil(COLUMNS).max(3) * COLUMNS
-}
-
 /// The count drawn on a merged entry: `None` for 1 (the game draws none), the number up to 999,
 /// then `1.2k` style (one decimal under 10k, whole thousands above).
 pub fn compact_label(total: u64) -> Option<String> {
@@ -80,10 +75,50 @@ pub fn compact_label(total: u64) -> Option<String> {
     }
 }
 
-/// `tint` (`0xRRGGBB`) scaled to `level`/255 brightness, with alpha `alpha`, as `0xAARRGGBB`.
-pub fn shade(tint: u32, level: u32, alpha: u32) -> u32 {
-    let channel = |shift: u32| ((tint >> shift) & 0xFF) * level / 0xFF;
-    (alpha.min(0xFF) << 24) | (channel(16) << 16) | (channel(8) << 8) | channel(0)
+/// An opaque grey level `gray` multiplied by `tint` (`0xRRGGBB`), as `0xFFRRGGBB`: how a
+/// vanilla-grey panel is coloured by a dye.
+pub fn mul(gray: u32, tint: u32) -> u32 {
+    let channel = |shift: u32| (gray.min(0xFF) * ((tint >> shift) & 0xFF)) / 0xFF;
+    0xFF00_0000 | (channel(16) << 16) | (channel(8) << 8) | channel(0)
+}
+
+/// `tint` moved `percent`% of the way to white, so dark dyes still leave a readable panel.
+pub fn lighten(tint: u32, percent: u32) -> u32 {
+    let percent = percent.min(100);
+    let channel = |shift: u32| {
+        let c = (tint >> shift) & 0xFF;
+        c + (0xFF - c) * percent / 100
+    };
+    (channel(16) << 16) | (channel(8) << 8) | channel(0)
+}
+
+/// Java's `String.format` for `%s` and `%N$s` only, as Minecraft translations use them.
+pub fn java_format(pattern: &str, args: &[String]) -> String {
+    let mut out = String::new();
+    let mut next = 0;
+    let mut rest = pattern;
+    while let Some(at) = rest.find('%') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        if let Some(tail) = after.strip_prefix('s') {
+            out.push_str(args.get(next).map_or("", String::as_str));
+            next += 1;
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix('%') {
+            out.push('%');
+            rest = tail;
+        } else if let Some(dollar) = after.find("$s")
+            && let Ok(n) = after[..dollar].parse::<usize>()
+        {
+            out.push_str(args.get(n.wrapping_sub(1)).map_or("", String::as_str));
+            rest = &after[dollar + 2..];
+        } else {
+            out.push('%');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(test)]
@@ -94,7 +129,7 @@ mod tests {
     fn shulker_box_is_three_rows_of_nine() {
         let grid = Grid::slots(27);
         assert_eq!((grid.columns, grid.rows), (9, 3));
-        assert_eq!(grid.panel_size(), [9.0 * 18.0 + 4.0, 3.0 * 18.0 + 4.0]);
+        assert_eq!(grid.panel_size(), [176.0, 68.0]);
     }
 
     #[test]
@@ -132,8 +167,8 @@ mod tests {
     #[test]
     fn cells_are_row_major() {
         let grid = Grid::slots(27);
-        assert_eq!(grid.cell_origin(0, [10.0, 20.0]), [12.0, 22.0]);
-        assert_eq!(grid.cell_origin(10, [0.0, 0.0]), [2.0 + 18.0, 2.0 + 18.0]);
+        assert_eq!(grid.cell_origin(0, [10.0, 20.0]), [17.0, 27.0]);
+        assert_eq!(grid.cell_origin(10, [0.0, 0.0]), [25.0, 25.0]);
     }
 
     #[test]
@@ -147,14 +182,28 @@ mod tests {
     }
 
     #[test]
-    fn other_containers_round_to_rows() {
-        assert_eq!(round_up_rows(5), 27);
-        assert_eq!(round_up_rows(30), 36);
+    fn mul_tints_a_grey() {
+        assert_eq!(mul(0xC6, 0xFF_FFFF), 0xFFC6_C6C6);
+        assert_eq!(mul(0xFF, 0xFF_8000), 0xFFFF_8000);
+        assert_eq!(mul(0x80, 0x00_00FF), 0xFF00_0080);
     }
 
     #[test]
-    fn shade_scales_each_channel() {
-        assert_eq!(shade(0xFF_8000, 0x80, 0xFF), 0xFF80_4000);
-        assert_eq!(shade(0xFF_FFFF, 0xFF, 0x40), 0x40FF_FFFF);
+    fn lighten_moves_towards_white() {
+        assert_eq!(lighten(0x00_0000, 50), 0x7F_7F7F);
+        assert_eq!(lighten(0x12_3456, 0), 0x12_3456);
+        assert_eq!(lighten(0x12_3456, 100), 0xFF_FFFF);
+    }
+
+    #[test]
+    fn java_format_fills_plain_and_numbered_args() {
+        let args = ["64".to_string(), "Oak Log".to_string()];
+        assert_eq!(java_format("%s x %s", &args), "64 x Oak Log");
+        assert_eq!(java_format("%2$s× %1$s", &args), "Oak Log× 64");
+        assert_eq!(
+            java_format("and %s more...", &["3".to_string()]),
+            "and 3 more..."
+        );
+        assert_eq!(java_format("100%%", &[]), "100%");
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "mod-navis_voice_chat"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 description = "Navi's Voice Chat: proximity voice chat that works with Simple Voice Chat servers."
@@ -14,4 +14,5 @@ cpal = "=0.16.0"
 rusty-opus = "=1.0.2"
 # AES-128-GCM for the voice packets.
 aes-gcm = "0.10"
+nnnoiseless = { version = "=0.5.2", default-features = false }
 

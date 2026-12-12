@@ -14,7 +14,7 @@ use cpal::{FromSample, SampleFormat, SizedSample, Stream};
 use rusty_opus::{Application, OpusEncoder};
 
 use crate::engine::Shared;
-use crate::mix::{self, FRAME, Gate, RATE, Resampler};
+use crate::mix::{self, Denoiser, FRAME, Gate, RATE, Resampler};
 use crate::proto::Codec;
 use crate::udp::{MAX_OPUS, Outbound};
 
@@ -273,6 +273,7 @@ fn mix_frame(shared: &Shared, l: &mut [f32], r: &mut [f32]) {
 fn run_encoder(shared: &Shared, buffer: &MicBuffer, mic: &Sender<Outbound>) {
     let mut encoder: Option<(Codec, OpusEncoder)> = None;
     let mut gate = Gate::new();
+    let mut denoiser: Option<Denoiser> = None;
     let mut sequence: i64 = 0;
     let mut was_sending = false;
     let mut frame = vec![0f32; FRAME];
@@ -296,6 +297,14 @@ fn run_encoder(shared: &Shared, buffer: &MicBuffer, mic: &Sender<Outbound>) {
         let control = shared.control().clone();
         for s in frame.iter_mut() {
             *s = (*s * control.mic_gain).clamp(-1.0, 1.0);
+        }
+        // Noise suppression first, so the meter and voice activation see the cleaned voice.
+        if control.denoise {
+            denoiser
+                .get_or_insert_with(Denoiser::new)
+                .process(&mut frame);
+        } else {
+            denoiser = None;
         }
         let level = mix::level_db(&frame);
         shared.mic_level.store(level.to_bits(), Ordering::Relaxed);

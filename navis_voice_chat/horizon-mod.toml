@@ -1,6 +1,6 @@
 id = "navis_voice_chat"
 name = "Navi's Voice Chat"
-version = "0.1.0"
+version = "0.2.0"
 description = "Proximity voice chat for Horizon that works with Simple Voice Chat servers: push-to-talk or voice activation, 3D voices, mute and deafen."
 authors = ["Navitank"]
 license = "MIT"

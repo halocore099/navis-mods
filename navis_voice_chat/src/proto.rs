@@ -25,7 +25,7 @@ impl Version {
 }
 
 /// The channels this client reads and writes, announced with `minecraft:register`.
-pub const CHANNELS: [&str; 11] = [
+pub const CHANNELS: [&str; 13] = [
     "voicechat:request_secret",
     "voicechat:secret",
     "voicechat:update_state",
@@ -37,6 +37,8 @@ pub const CHANNELS: [&str; 11] = [
     "voicechat:remove_group",
     "voicechat:joined_group",
     "voicechat:leave_group",
+    "voicechat:set_group",
+    "voicechat:create_group",
 ];
 
 /// The `minecraft:register` payload: channel ids separated by NUL bytes.
@@ -220,6 +222,120 @@ pub fn parse_remove_state(data: &[u8]) -> Result<Uuid, BufError> {
     McReader::new(data).uuid()
 }
 
+/// How a group's members hear the players around them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GroupKind {
+    /// Members hear each other anywhere, and nearby players too.
+    Normal,
+    /// As normal, and nearby players outside the group hear the members.
+    Open,
+    /// Members hear only each other.
+    Isolated,
+}
+
+impl GroupKind {
+    pub const ALL: [GroupKind; 3] = [GroupKind::Normal, GroupKind::Open, GroupKind::Isolated];
+
+    fn from_wire(v: i16) -> Self {
+        match v {
+            1 => GroupKind::Open,
+            2 => GroupKind::Isolated,
+            _ => GroupKind::Normal,
+        }
+    }
+
+    fn to_wire(self) -> i16 {
+        match self {
+            GroupKind::Normal => 0,
+            GroupKind::Open => 1,
+            GroupKind::Isolated => 2,
+        }
+    }
+}
+
+/// The longest group name the server takes.
+pub const GROUP_NAME_MAX: usize = 24;
+/// The longest group password the server takes.
+pub const GROUP_PASSWORD_MAX: usize = 32;
+
+/// A voice group the server announced (`voicechat:add_group`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    pub id: Uuid,
+    pub name: String,
+    pub has_password: bool,
+    pub persistent: bool,
+    pub hidden: bool,
+    pub kind: GroupKind,
+}
+
+fn i16_be(r: &mut McReader<'_>) -> Result<i16, BufError> {
+    let b = r.take(2)?;
+    Ok(i16::from_be_bytes([b[0], b[1]]))
+}
+
+/// `voicechat:add_group`. Older servers leave out the hidden flag; both layouts are read.
+pub fn parse_add_group(data: &[u8]) -> Result<Group, BufError> {
+    let mut r = McReader::new(data);
+    let id = r.uuid()?;
+    let name = r.utf(512)?;
+    let has_password = r.bool()?;
+    let persistent = r.bool()?;
+    let hidden = match r.remaining() {
+        3 => r.bool()?,
+        2 => false,
+        _ => return Err(BufError::Length),
+    };
+    let kind = GroupKind::from_wire(i16_be(&mut r)?);
+    Ok(Group {
+        id,
+        name,
+        has_password,
+        persistent,
+        hidden,
+        kind,
+    })
+}
+
+/// `voicechat:remove_group`: the group that is gone.
+pub fn parse_remove_group(data: &[u8]) -> Result<Uuid, BufError> {
+    McReader::new(data).uuid()
+}
+
+/// `voicechat:joined_group`: the group this player is in now, and whether a join failed on
+/// its password.
+pub fn parse_joined_group(data: &[u8]) -> Result<(Option<Uuid>, bool), BufError> {
+    let mut r = McReader::new(data);
+    let group = if r.bool()? { Some(r.uuid()?) } else { None };
+    let wrong_password = r.remaining() > 0 && r.bool()?;
+    Ok((group, wrong_password))
+}
+
+fn optional_password(w: &mut McWriter, password: &str) {
+    if password.is_empty() {
+        w.bool(false);
+    } else {
+        w.bool(true).utf(password);
+    }
+}
+
+/// `voicechat:set_group`: join group `id`, with its password if it has one.
+pub fn set_group(id: Uuid, password: &str) -> Vec<u8> {
+    let mut w = McWriter::new();
+    w.uuid(id);
+    optional_password(&mut w, password);
+    w.finish()
+}
+
+/// `voicechat:create_group`: make a group and join it.
+pub fn create_group(name: &str, password: &str, kind: GroupKind) -> Vec<u8> {
+    let mut w = McWriter::new();
+    w.utf(name);
+    optional_password(&mut w, password);
+    w.raw(&kind.to_wire().to_be_bytes());
+    w.finish()
+}
+
 /// Where to send voice: the secret's voice host if it names one, else the game server's host,
 /// with the secret's port unless the voice host gives its own.
 pub fn voice_address(voice_host: &str, game_host: &str, port: u16) -> (String, u16) {
@@ -342,6 +458,44 @@ mod tests {
         let body = custom_payload_body("voicechat:request_secret", &[0, 0, 0, 20]);
         assert_eq!(body[0] as usize, "voicechat:request_secret".len());
         assert!(register_payload().split(|b| *b == 0).count() == CHANNELS.len());
+    }
+
+    #[test]
+    fn groups_read_and_write_as_the_server_does() {
+        let mut w = McWriter::new();
+        w.uuid(5)
+            .utf("Crew")
+            .bool(true)
+            .bool(false)
+            .bool(true)
+            .raw(&2i16.to_be_bytes());
+        let g = parse_add_group(&w.finish()).unwrap();
+        assert_eq!(g.id, 5);
+        assert_eq!(g.name, "Crew");
+        assert!(g.has_password && !g.persistent && g.hidden);
+        assert_eq!(g.kind, GroupKind::Isolated);
+        // Without the hidden flag.
+        let mut w = McWriter::new();
+        w.uuid(6)
+            .utf("Old")
+            .bool(false)
+            .bool(true)
+            .raw(&1i16.to_be_bytes());
+        let g = parse_add_group(&w.finish()).unwrap();
+        assert!(!g.hidden && g.persistent);
+        assert_eq!(g.kind, GroupKind::Open);
+
+        let mut w = McWriter::new();
+        w.bool(true).uuid(5).bool(false);
+        assert_eq!(parse_joined_group(&w.finish()).unwrap(), (Some(5), false));
+        assert_eq!(parse_joined_group(&[0, 1]).unwrap(), (None, true));
+
+        let mut expected = McWriter::new();
+        expected.uuid(5).bool(true).utf("pw");
+        assert_eq!(set_group(5, "pw"), expected.finish());
+        let mut expected = McWriter::new();
+        expected.utf("Crew").bool(false).raw(&[0, 1]);
+        assert_eq!(create_group("Crew", "", GroupKind::Open), expected.finish());
     }
 
     #[test]

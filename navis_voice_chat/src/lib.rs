@@ -3,14 +3,18 @@
 //!
 //! * Joins the server's voice chat over the game connection, then talks to its voice server
 //!   over encrypted UDP, as that protocol describes. No code of Simple Voice Chat is used.
-//! * Push to talk (Z) or voice activation, mute (M), deafen (N), a settings panel (J).
+//! * Push to talk (Z) or voice activation, mute (M), deafen (N), a panel (J) with the voice
+//!   settings, every player's volume and mute, and voice groups.
+//! * Noise suppression on the microphone (RNNoise's network, through `nnnoiseless`).
 //! * Nearby players' voices come from where they stand: left/right and fading with distance.
+//! * Who is talking shows with their face, drawn by the game from their skin.
 //! * Sound devices are opened by the mod itself, with the audio crate and version the game
 //!   uses; nothing of the game is patched, so it keeps working across Horizon builds.
 
 mod audio;
 mod buf;
 mod engine;
+mod heads;
 mod mix;
 mod panel;
 mod proto;
@@ -25,15 +29,15 @@ use std::time::{Duration, Instant};
 use mod_api::{
     ClientHost, ClientPacketEvent, ClientTickPreEvent, ConfigPath, EntityRef, Flow, Hooks, Host,
     Identifier, KeyRegistration, Registrar, RegistrationContext, RenderGuiPostEvent,
-    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
-    ScreenMouseDraggedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
-    ServerboundPlayPacket, SettingSpec,
+    ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
+    ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent, ScreenMouseScrolledPreEvent,
+    ScreenRenderPostEvent, ServerboundPlayPacket, SettingSpec,
 };
 
 use crate::audio::Audio;
 use crate::buf::Uuid;
 use crate::engine::{Control, Session, Shared};
-use crate::proto::{PlayerState, Secret, Version};
+use crate::proto::{Group, PlayerState, Secret, Version};
 use crate::udp::SoundKind;
 
 const MOD_ID: &str = "navis_voice_chat";
@@ -46,6 +50,7 @@ const KEY_PANEL: &str = "panel";
 
 const S_ACTIVATION: &str = "activation";
 const S_HUD: &str = "hud";
+const S_DENOISE: &str = "denoise";
 
 /// How long to wait for a 2.7 server's secret before asking as a 2.6 client.
 const ASK_OLDER_AFTER: Duration = Duration::from_secs(3);
@@ -84,6 +89,16 @@ struct Client {
     /// A microphone test while the panel is open without a voice connection.
     test_audio: Option<(Arc<Shared>, Audio)>,
     states: BTreeMap<Uuid, PlayerState>,
+    /// Voice groups the server announced, and the one this player is in.
+    groups: BTreeMap<Uuid, Group>,
+    my_group: Option<Uuid>,
+    /// A note about the last group request, for the panel (a wrong password).
+    group_note: Option<String>,
+    /// Plugin-channel messages waiting for the next tick (the screen hooks can't send).
+    outbox: Vec<(&'static str, Vec<u8>)>,
+    /// The volume chosen for each player (0 to 2), and whether they are muted.
+    volumes: BTreeMap<Uuid, (f64, bool)>,
+    volumes_loaded: bool,
     muted: bool,
     deafened: bool,
     /// The own state the server last heard: muted, disabled.
@@ -102,6 +117,12 @@ static CLIENT: Mutex<Client> = Mutex::new(Client {
     audio: None,
     test_audio: None,
     states: BTreeMap::new(),
+    groups: BTreeMap::new(),
+    my_group: None,
+    group_note: None,
+    outbox: Vec::new(),
+    volumes: BTreeMap::new(),
+    volumes_loaded: false,
     muted: false,
     deafened: false,
     sent_state: None,
@@ -149,6 +170,7 @@ fn control(host: &dyn ClientHost, c: &Client, ptt_held: bool, whisper_held: bool
         volume: panel::value(host, panel::VOLUME) as f32,
         muted: c.muted,
         deafened: c.deafened,
+        denoise: host.setting_bool(S_DENOISE).unwrap_or(true),
         codec: c.secret.as_ref().map_or(proto::Codec::Voip, |s| s.codec),
         input_device: c.input_device.clone(),
         output_device: c.output_device.clone(),
@@ -188,6 +210,59 @@ fn save_devices(host: &dyn ClientHost, c: &Client) {
     }
 }
 
+const VOLUMES_FILE: &str = "volumes.txt";
+
+/// The volume of each player, one per line: their UUID, the volume, and 1 when muted.
+fn load_volumes(host: &dyn ClientHost, c: &mut Client) {
+    if c.volumes_loaded {
+        return;
+    }
+    c.volumes_loaded = true;
+    let Ok(path) = ConfigPath::new(VOLUMES_FILE) else {
+        return;
+    };
+    let Ok(bytes) = host.data_files().read(&path) else {
+        return;
+    };
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(uuid), Some(volume), muted) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let (Ok(uuid), Ok(volume)) = (u128::from_str_radix(uuid, 16), volume.parse::<f64>()) else {
+            continue;
+        };
+        let volume = volume.clamp(panel::PLAYER_VOLUME.min, panel::PLAYER_VOLUME.max);
+        c.volumes.insert(uuid, (volume, muted == Some("1")));
+    }
+}
+
+fn save_volumes(host: &dyn ClientHost, c: &Client) {
+    let mut text = String::new();
+    for (uuid, (volume, muted)) in &c.volumes {
+        // Players left at full volume and not muted need no line.
+        if (*volume - 1.0).abs() > 1e-6 || *muted {
+            text.push_str(&format!("{uuid:032x} {volume:.2} {}\n", u8::from(*muted)));
+        }
+    }
+    if let Ok(path) = ConfigPath::new(VOLUMES_FILE) {
+        let _ = host.data_files().write(&path, text.as_bytes());
+    }
+}
+
+/// A player's volume as heard: 0 when muted, else the chosen volume (the panel's slider while
+/// it is dragged).
+fn player_gain(c: &Client, uuid: Uuid) -> f32 {
+    if let Some(v) = panel::player_volume_dragged(uuid) {
+        return v as f32;
+    }
+    match c.volumes.get(&uuid) {
+        Some((_, true)) => 0.0,
+        Some((v, false)) => *v as f32,
+        None => 1.0,
+    }
+}
+
 /// Close the voice connection and the devices.
 fn stop(c: &mut Client) {
     if let Some(mut session) = c.session.take() {
@@ -200,7 +275,12 @@ fn stop(c: &mut Client) {
     c.secret = None;
     c.sent_state = None;
     c.states.clear();
+    c.groups.clear();
+    c.my_group = None;
+    c.group_note = None;
+    c.outbox.clear();
     c.join = Join::Idle;
+    nearby().clear();
 }
 
 fn stop_test(c: &mut Client) {
@@ -250,7 +330,69 @@ fn sync_state(host: &mut dyn ClientHost, c: &mut Client) {
 }
 
 /// Where each voice comes from, as left/right gain, from where its sender stands now.
-fn place_voices(host: &dyn ClientHost, shared: &Shared, range: f64) {
+/// The players loaded near this one that the voice server knows (this one included): their
+/// entity and where their feet are, by UUID. Refreshed each tick by `scan_nearby`.
+static NEARBY: Mutex<BTreeMap<Uuid, (EntityRef, [f64; 3])>> = Mutex::new(BTreeMap::new());
+
+fn nearby() -> MutexGuard<'static, BTreeMap<Uuid, (EntityRef, [f64; 3])>> {
+    NEARBY.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// A loaded player's entity, for drawing their face.
+pub(crate) fn nearby_entity(uuid: Uuid) -> Option<EntityRef> {
+    NEARBY.try_lock().ok()?.get(&uuid).map(|(e, _)| *e)
+}
+
+/// Where a loaded player stands, if they are loaded here.
+fn nearby_position(uuid: Uuid) -> Option<[f64; 3]> {
+    nearby().get(&uuid).map(|(_, at)| *at)
+}
+
+/// Find the players the server tracks to this client within `range` blocks, and match them to
+/// the voice server's players. On a client, `host.player` finds only this player and an
+/// entity's UUID is not readable, so the level's entities are walked and matched by the
+/// profile name each player has on both sides.
+fn scan_nearby(host: &dyn ClientHost, c: &Client, range: f64) {
+    let as_host: &dyn Host = host;
+    let mut found = BTreeMap::new();
+    let by_name: BTreeMap<&str, Uuid> = c
+        .states
+        .values()
+        .map(|s| (s.name.as_str(), s.uuid))
+        .collect();
+    if let Some(me) = host.local_player().map(EntityRef::from)
+        && let (Some(at), Some(level)) = (me.position(as_host), me.level(as_host))
+    {
+        if let Some(own) = own_uuid(c) {
+            found.insert(own, (me, at));
+        }
+        let r = range.max(16.0);
+        let entities = level
+            .entities_in(
+                as_host,
+                [at[0] - r, at[1] - r, at[2] - r],
+                [at[0] + r, at[1] + r, at[2] + r],
+            )
+            .unwrap_or_default();
+        for entity in entities {
+            if entity == me {
+                continue;
+            }
+            let Some(uuid) = entity
+                .name(as_host)
+                .and_then(|name| by_name.get(name.as_str()).copied())
+            else {
+                continue;
+            };
+            if let Some(pos) = entity.position(as_host) {
+                found.insert(uuid, (entity, pos));
+            }
+        }
+    }
+    *nearby() = found;
+}
+
+fn place_voices(host: &dyn ClientHost, c: &Client, shared: &Shared, range: f64) {
     let Some(me) = host.local_player() else {
         return;
     };
@@ -274,10 +416,7 @@ fn place_voices(host: &dyn ClientHost, shared: &Shared, range: f64) {
                 } else {
                     range
                 };
-                match host
-                    .player(speaker.sender)
-                    .and_then(|p| EntityRef::from(p).position(as_host))
-                {
+                match nearby_position(speaker.sender) {
                     Some(at) => {
                         mix::spatial_gain(listener, yaw, [at[0], at[1] + EYE_HEIGHT, at[2]], range)
                     }
@@ -286,6 +425,8 @@ fn place_voices(host: &dyn ClientHost, shared: &Shared, range: f64) {
                 }
             }
         };
+        let gain = player_gain(c, speaker.sender);
+        speaker.gain = (speaker.gain.0 * gain, speaker.gain.1 * gain);
     }
 }
 
@@ -338,8 +479,20 @@ impl Hooks for NavisVoiceChat {
             ));
         }
         let _ = r.register_setting(setting(
+            SettingSpec::toggle(S_DENOISE, format!("{MOD_ID}.setting.{S_DENOISE}"), true),
+            S_DENOISE,
+        ));
+        let _ = r.register_setting(setting(
             SettingSpec::toggle(S_HUD, format!("{MOD_ID}.setting.{S_HUD}"), true),
             S_HUD,
+        ));
+        let _ = r.register_setting(setting(
+            SettingSpec::toggle(
+                heads::S_FACES,
+                format!("{MOD_ID}.setting.{}", heads::S_FACES),
+                true,
+            ),
+            heads::S_FACES,
         ));
         log::info!("Navi's Voice Chat loaded");
     }
@@ -347,6 +500,7 @@ impl Hooks for NavisVoiceChat {
     fn client_tick_pre(&self, host: &mut dyn ClientHost, _: &mut ClientTickPreEvent) {
         let mut c = client();
         load_devices(&*host, &mut c);
+        load_volumes(&*host, &mut c);
 
         // The panel: finish a requested close, notice Escape, open it on its key.
         if panel::panel().close_requested {
@@ -355,9 +509,17 @@ impl Hooks for NavisVoiceChat {
         let panel_open = is_panel(&*host);
         if panel::panel().open
             && !panel_open
-            && let Some((key, v)) = panel::closed()
+            && let Some((target, v)) = panel::closed()
         {
-            host.set_setting(MOD_ID, key, &v.to_string());
+            // A slider still held when the panel closed (the client is locked here).
+            match target {
+                panel::Target::Setting(key) => host.set_setting(MOD_ID, key, &v.to_string()),
+                panel::Target::Player(uuid) => {
+                    let muted = c.volumes.get(&uuid).is_some_and(|(_, m)| *m);
+                    c.volumes.insert(uuid, (v, muted));
+                    save_volumes(&*host, &c);
+                }
+            }
         }
         if !panel_open {
             stop_test(&mut c);
@@ -450,8 +612,15 @@ impl Hooks for NavisVoiceChat {
                 shared.devices_changed.store(true, Ordering::Relaxed);
             }
             let range = c.secret.as_ref().map_or(48.0, |s| s.distance);
-            place_voices(&*host, &shared, range);
+            scan_nearby(&*host, &c, range);
+            place_voices(&*host, &c, &shared, range);
             sync_state(host, &mut c);
+            // What the panel's buttons asked for: at most a few a tick, well under the
+            // server's limit of 16 a second.
+            let outbox: Vec<_> = c.outbox.drain(..).take(4).collect();
+            for (channel, data) in outbox {
+                send_payload(host, channel, &data);
+            }
         }
         if let Some((shared, _)) = c.test_audio.as_ref() {
             *shared.control() = control(&*host, &c, false, false);
@@ -494,6 +663,27 @@ impl Hooks for NavisVoiceChat {
                     c.states.remove(&uuid);
                 }
             }
+            "add_group" => {
+                if let Ok(group) = proto::parse_add_group(&payload.data) {
+                    c.groups.insert(group.id, group);
+                }
+            }
+            "remove_group" => {
+                if let Ok(id) = proto::parse_remove_group(&payload.data) {
+                    c.groups.remove(&id);
+                }
+            }
+            "joined_group" => {
+                if let Ok((group, wrong_password)) = proto::parse_joined_group(&payload.data) {
+                    c.my_group = group;
+                    c.group_note =
+                        wrong_password.then(|| tr(host, "group.wrong_password", "Wrong password"));
+                    if group.is_some() {
+                        panel::joined();
+                    }
+                    panel::invalidate();
+                }
+            }
             _ => {}
         }
     }
@@ -523,20 +713,26 @@ impl Hooks for NavisVoiceChat {
         draw_mic(draw, [4.0, h - 16.0], colour);
         draw.text(&label, [16.0, h - 14.0], colour, true);
         // Who is talking now.
-        let talking: Vec<String> = shared
+        let talking: Vec<(Uuid, String)> = shared
             .speakers()
             .values()
             .filter(|s| s.last_heard.elapsed() < Duration::from_millis(300))
             .map(|s| {
-                c.states
+                let name = c
+                    .states
                     .get(&s.sender)
-                    .map_or_else(|| tr(host, "hud.someone", "Someone"), |p| p.name.clone())
+                    .map_or_else(|| tr(host, "hud.someone", "Someone"), |p| p.name.clone());
+                (s.sender, name)
             })
             .collect();
-        for (i, name) in talking.iter().take(8).enumerate() {
-            let y = 4.0 + i as f32 * 11.0;
-            draw_mic(draw, [4.0, y], 0xFF55_FF55);
-            draw.text(name, [16.0, y + 2.0], 0xFFFF_FFFF, true);
+        for (i, (uuid, name)) in talking.iter().take(8).enumerate() {
+            let y = 4.0 + i as f32 * 15.0;
+            draw.fill(
+                [1.0, y - 1.0, 18.0 + draw.text_width(name) + 3.0, 14.0],
+                0x6000_0000,
+            );
+            heads::draw(host, draw, *uuid, name, [2.0, y]);
+            draw.text(name, [17.0, y + 2.0], 0xFF55_FF55, true);
         }
     }
 
@@ -553,69 +749,7 @@ impl Hooks for NavisVoiceChat {
             let audio = Audio::start(shared.clone(), tx);
             c.test_audio = Some((shared, audio));
         }
-        let shared = c
-            .shared
-            .clone()
-            .or_else(|| c.test_audio.as_ref().map(|(s, _)| s.clone()));
-        let status = match (&c.join, shared.as_ref()) {
-            (_, Some(s)) if s.audio_error.lock().ok().and_then(|e| e.clone()).is_some() => {
-                let e = s
-                    .audio_error
-                    .lock()
-                    .ok()
-                    .and_then(|e| e.clone())
-                    .unwrap_or_default();
-                (
-                    format!(
-                        "{}: {e}",
-                        tr(host, "status.audio_error", "Sound device error")
-                    ),
-                    false,
-                )
-            }
-            (Join::Joined, Some(s)) if s.connected.load(Ordering::Relaxed) => (
-                tr(host, "status.connected", "Connected to voice chat"),
-                true,
-            ),
-            (Join::Joined, _) => (
-                tr(host, "status.connecting", "Connecting to voice chat..."),
-                false,
-            ),
-            (Join::Asked { .. }, _) => (
-                tr(host, "status.asking", "Asking the server for voice chat..."),
-                false,
-            ),
-            (Join::NoVoice, _) => (
-                tr(host, "status.no_voice", "This server has no voice chat"),
-                false,
-            ),
-            (Join::Idle, _) => (
-                tr(host, "status.test", "Not on a server: microphone test"),
-                true,
-            ),
-        };
-        let default_name = tr(host, "panel.default_device", "System default");
-        let view = panel::View {
-            push_to_talk: host.setting_choice(S_ACTIVATION).unwrap_or(0) == 0,
-            input: c
-                .input_device
-                .clone()
-                .unwrap_or_else(|| default_name.clone()),
-            output: c.output_device.clone().unwrap_or(default_name),
-            mic_level: shared.as_ref().map_or(-100.0, |s| s.mic_level()),
-            // On a server: whether the voice is going out. In the microphone test: whether it
-            // would, so the threshold can be set without a server.
-            sending: match (c.shared.as_ref(), shared.as_ref()) {
-                (Some(s), _) => s.sending.load(Ordering::Relaxed),
-                (None, Some(s)) => {
-                    host.setting_choice(S_ACTIVATION).unwrap_or(0) != 0
-                        && s.mic_level() >= panel::value(host, panel::THRESHOLD) as f32
-                }
-                (None, None) => false,
-            },
-            status: status.0,
-            status_good: status.1,
-        };
+        let view = view(host, &c);
         drop(c);
         panel::draw(host, &mut *event.draw, event.screen.mouse, &view);
     }
@@ -654,10 +788,8 @@ impl Hooks for NavisVoiceChat {
             return Flow::Continue;
         }
         let (save, taken) = panel::mouse_released(event.button);
-        if let Some((key, v)) = save
-            && let Some(s) = panel::slider(key)
-        {
-            host.set_setting(MOD_ID, key, &panel::format(v, s.step));
+        if let Some((target, v)) = save {
+            save_slider(host, target, v);
         }
         if taken { Flow::Cancel } else { Flow::Continue }
     }
@@ -670,38 +802,237 @@ impl Hooks for NavisVoiceChat {
         if !is_panel(host) || event.scroll[1] == 0.0 {
             return Flow::Continue;
         }
-        match panel::mouse_scrolled(host, event.screen.mouse, event.scroll[1]) {
-            Some((key, v)) => {
-                if let Some(s) = panel::slider(key) {
-                    host.set_setting(MOD_ID, key, &panel::format(v, s.step));
-                }
-                Flow::Cancel
-            }
-            None => Flow::Continue,
+        let volumes = client().volumes.clone();
+        let volume = |u: Uuid| volumes.get(&u).map_or(1.0, |(v, _)| *v);
+        if let Some((target, v)) =
+            panel::mouse_scrolled(host, volume, event.screen.mouse, event.scroll[1])
+        {
+            save_slider(host, target, v);
         }
+        Flow::Cancel
     }
 
-    /// The panel key closes the panel again.
+    /// Keys go to a text field being typed in; otherwise the panel key closes the panel.
     fn screen_key_pressed_pre(
         &self,
         host: &dyn ClientHost,
         event: &mut ScreenKeyPressedPreEvent<'_>,
     ) -> Flow {
+        if !is_panel(host) {
+            return Flow::Continue;
+        }
         let bound = host.mod_key(MOD_ID, KEY_PANEL).map(|(key, _)| key);
-        if is_panel(host) && bound.as_deref() == Some(event.key) {
+        if !panel::typing() && bound.as_deref() == Some(event.key) {
             panel::panel().close_requested = true;
             return Flow::Cancel;
         }
-        Flow::Continue
+        let (action, taken) = panel::key_pressed(host, event.key, event.modifiers);
+        if let Some(action) = action {
+            act(host, action);
+        }
+        if taken { Flow::Cancel } else { Flow::Continue }
+    }
+
+    fn screen_char_typed_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenCharTypedPreEvent<'_>,
+    ) -> Flow {
+        if is_panel(host) && panel::char_typed(host, event.c) {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+}
+
+/// Save a slider let go of: a setting, or a player's volume.
+fn save_slider(host: &dyn ClientHost, target: panel::Target, v: f64) {
+    match target {
+        panel::Target::Setting(key) => {
+            if let Some(s) = panel::slider(key) {
+                host.set_setting(MOD_ID, key, &panel::format(v, s.step));
+            }
+        }
+        panel::Target::Player(uuid) => {
+            let mut c = client();
+            let v = panel::snap(v, panel::PLAYER_VOLUME.step);
+            let muted = c.volumes.get(&uuid).is_some_and(|(_, m)| *m);
+            c.volumes.insert(uuid, (v, muted));
+            save_volumes(host, &c);
+        }
+    }
+}
+
+/// This player's own UUID on the voice server.
+fn own_uuid(c: &Client) -> Option<Uuid> {
+    c.secret.as_ref().map(|s| s.player)
+}
+
+/// The other players the server told about, by name.
+fn others(c: &Client) -> Vec<&PlayerState> {
+    let me = own_uuid(c);
+    let mut players: Vec<&PlayerState> = c.states.values().filter(|s| Some(s.uuid) != me).collect();
+    players.sort_by_key(|s| s.name.to_lowercase());
+    players
+}
+
+/// Groups the panel lists: the server's, without hidden ones, by name.
+fn visible_groups(c: &Client) -> Vec<&Group> {
+    let mut groups: Vec<&Group> = c
+        .groups
+        .values()
+        .filter(|g| !g.hidden || Some(g.id) == c.my_group)
+        .collect();
+    groups.sort_by_key(|g| g.name.to_lowercase());
+    groups
+}
+
+fn group_row(c: &Client, g: &Group, talking: &[Uuid]) -> panel::GroupRow {
+    let mut members: Vec<panel::Member> = c
+        .states
+        .values()
+        .filter(|s| s.group == Some(g.id))
+        .map(|s| panel::Member {
+            uuid: s.uuid,
+            name: s.name.clone(),
+            talking: talking.contains(&s.uuid)
+                || (Some(s.uuid) == own_uuid(c)
+                    && c.shared
+                        .as_ref()
+                        .is_some_and(|sh| sh.sending.load(Ordering::Relaxed))),
+        })
+        .collect();
+    members.sort_by_key(|m| m.name.to_lowercase());
+    panel::GroupRow {
+        id: g.id,
+        name: g.name.clone(),
+        has_password: g.has_password,
+        kind: g.kind,
+        members,
+    }
+}
+
+/// Everything the panel shows.
+fn view(host: &dyn ClientHost, c: &Client) -> panel::View {
+    let shared = c
+        .shared
+        .clone()
+        .or_else(|| c.test_audio.as_ref().map(|(s, _)| s.clone()));
+    let audio_error = shared
+        .as_ref()
+        .and_then(|s| s.audio_error.lock().ok().and_then(|e| e.clone()));
+    let (status, status_good) = match (&c.join, shared.as_ref()) {
+        (_, Some(_)) if audio_error.is_some() => (
+            format!(
+                "{}: {}",
+                tr(host, "status.audio_error", "Sound device error"),
+                audio_error.unwrap_or_default()
+            ),
+            false,
+        ),
+        _ if c.group_note.is_some() => (c.group_note.clone().unwrap_or_default(), false),
+        (Join::Joined, Some(s)) if s.connected.load(Ordering::Relaxed) => (
+            tr(host, "status.connected", "Connected to voice chat"),
+            true,
+        ),
+        (Join::Joined, _) => (
+            tr(host, "status.connecting", "Connecting to voice chat..."),
+            false,
+        ),
+        (Join::Asked { .. }, _) => (
+            tr(host, "status.asking", "Asking the server for voice chat..."),
+            false,
+        ),
+        (Join::NoVoice, _) => (
+            tr(host, "status.no_voice", "This server has no voice chat"),
+            false,
+        ),
+        (Join::Idle, _) => (
+            tr(host, "status.test", "Not on a server: microphone test"),
+            true,
+        ),
+    };
+    let talking: Vec<Uuid> = c.shared.as_ref().map_or_else(Vec::new, |s| {
+        s.speakers()
+            .values()
+            .filter(|s| s.last_heard.elapsed() < Duration::from_millis(300))
+            .map(|s| s.sender)
+            .collect()
+    });
+    // How far each player is, where they are loaded.
+    let as_host: &dyn Host = host;
+    let me = host
+        .local_player()
+        .and_then(|p| EntityRef::from(p).position(as_host));
+    let distance = |uuid: Uuid| -> Option<f64> {
+        let me = me?;
+        let at = nearby_position(uuid)?;
+        Some(((at[0] - me[0]).powi(2) + (at[1] - me[1]).powi(2) + (at[2] - me[2]).powi(2)).sqrt())
+    };
+    let players = others(c)
+        .into_iter()
+        .map(|s| {
+            let (volume, muted) = c.volumes.get(&s.uuid).copied().unwrap_or((1.0, false));
+            panel::PlayerRow {
+                uuid: s.uuid,
+                name: s.name.clone(),
+                volume,
+                muted,
+                has_voice: !s.disabled && !s.disconnected,
+                talking: talking.contains(&s.uuid),
+                distance: distance(s.uuid),
+            }
+        })
+        .collect();
+    let default_name = tr(host, "panel.default_device", "System default");
+    let push_to_talk = host.setting_choice(S_ACTIVATION).unwrap_or(0) == 0;
+    panel::View {
+        push_to_talk,
+        denoise: host.setting_bool(S_DENOISE).unwrap_or(true),
+        input: c
+            .input_device
+            .clone()
+            .unwrap_or_else(|| default_name.clone()),
+        output: c.output_device.clone().unwrap_or(default_name),
+        mic_level: shared.as_ref().map_or(-100.0, |s| s.mic_level()),
+        // On a server: whether the voice is going out. In the microphone test: whether it
+        // would, so the threshold can be set without a server.
+        sending: match (c.shared.as_ref(), shared.as_ref()) {
+            (Some(s), _) => s.sending.load(Ordering::Relaxed),
+            (None, Some(s)) => {
+                !push_to_talk && s.mic_level() >= panel::value(host, panel::THRESHOLD) as f32
+            }
+            (None, None) => false,
+        },
+        status,
+        status_good,
+        on_voice: c.join == Join::Joined,
+        range: c.secret.as_ref().map_or(48.0, |s| s.distance),
+        players,
+        groups_enabled: c.secret.as_ref().is_some_and(|s| s.groups),
+        groups: visible_groups(c)
+            .into_iter()
+            .map(|g| group_row(c, g, &talking))
+            .collect(),
+        my_group: c
+            .my_group
+            .and_then(|id| c.groups.get(&id))
+            .map(|g| group_row(c, g, &talking)),
     }
 }
 
 /// A panel button.
 fn act(host: &dyn ClientHost, action: panel::Action) {
     match action {
+        panel::Action::Tab(tab) => panel::show(tab),
         panel::Action::ToggleActivation => {
             let now = host.setting_choice(S_ACTIVATION).unwrap_or(0);
             host.set_setting(MOD_ID, S_ACTIVATION, if now == 0 { "1" } else { "0" });
+        }
+        panel::Action::ToggleDenoise => {
+            let on = host.setting_bool(S_DENOISE).unwrap_or(true);
+            host.set_setting(MOD_ID, S_DENOISE, if on { "false" } else { "true" });
         }
         panel::Action::NextInput | panel::Action::NextOutput => {
             let (inputs, outputs) = audio::device_names();
@@ -733,6 +1064,59 @@ fn act(host: &dyn ClientHost, action: panel::Action) {
             }
         }
         panel::Action::Done => panel::panel().close_requested = true,
+        panel::Action::MutePlayer(uuid) => {
+            let mut c = client();
+            let (volume, muted) = c.volumes.get(&uuid).copied().unwrap_or((1.0, false));
+            c.volumes.insert(uuid, (volume, !muted));
+            save_volumes(host, &c);
+        }
+        panel::Action::TogglePlayersShown => panel::toggle_everyone(),
+        panel::Action::JoinGroup(id) => {
+            let mut c = client();
+            if c.groups.get(&id).is_some_and(|g| g.has_password) {
+                drop(c);
+                panel::group_page(panel::GroupPage::Join(id));
+            } else {
+                c.group_note = None;
+                c.outbox
+                    .push(("voicechat:set_group", proto::set_group(id, "")));
+            }
+        }
+        panel::Action::JoinWithPassword(id) => {
+            let password = panel::field(panel::Field::JoinPassword);
+            if password.is_empty() {
+                return;
+            }
+            let mut c = client();
+            c.group_note = None;
+            c.outbox
+                .push(("voicechat:set_group", proto::set_group(id, &password)));
+        }
+        panel::Action::LeaveGroup => {
+            let mut c = client();
+            c.group_note = None;
+            c.outbox.push(("voicechat:leave_group", Vec::new()));
+        }
+        panel::Action::OpenCreate => panel::group_page(panel::GroupPage::Create),
+        panel::Action::Back => {
+            client().group_note = None;
+            panel::group_page(panel::GroupPage::List);
+        }
+        panel::Action::SetKind(kind) => panel::set_kind(kind),
+        panel::Action::CreateGroup => {
+            let name = panel::field(panel::Field::Name).trim().to_string();
+            let password = panel::field(panel::Field::Password);
+            let kind = panel::panel().kind;
+            let mut c = client();
+            if name.is_empty() || c.my_group.is_some() || c.join != Join::Joined {
+                return;
+            }
+            c.group_note = None;
+            c.outbox.push((
+                "voicechat:create_group",
+                proto::create_group(&name, &password, kind),
+            ));
+        }
     }
     panel::invalidate();
 }

@@ -200,6 +200,43 @@ pub fn soft_clip(x: f32) -> f32 {
     }
 }
 
+/// Noise suppression for the microphone: RNNoise's network (through `nnnoiseless`) on each
+/// 10 ms half of a 20 ms frame. It holds back one half-frame, 10 ms, so voice comes out that
+/// much later.
+pub struct Denoiser {
+    state: Box<nnnoiseless::DenoiseState<'static>>,
+    input: Vec<f32>,
+    output: Vec<f32>,
+}
+
+impl Denoiser {
+    pub fn new() -> Self {
+        Self {
+            state: nnnoiseless::DenoiseState::new(),
+            input: vec![0.0; nnnoiseless::DenoiseState::FRAME_SIZE],
+            output: vec![0.0; nnnoiseless::DenoiseState::FRAME_SIZE],
+        }
+    }
+
+    /// Clean `frame` (samples from -1 to 1) in place.
+    pub fn process(&mut self, frame: &mut [f32]) {
+        let n = nnnoiseless::DenoiseState::FRAME_SIZE;
+        for part in frame.chunks_mut(n) {
+            if part.len() != n {
+                continue;
+            }
+            // The network works on samples in 16-bit range.
+            for (dst, src) in self.input.iter_mut().zip(part.iter()) {
+                *dst = *src * 32768.0;
+            }
+            self.state.process_frame(&mut self.output, &self.input);
+            for (dst, src) in part.iter_mut().zip(self.output.iter()) {
+                *dst = (*src / 32768.0).clamp(-1.0, 1.0);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,5 +327,30 @@ mod tests {
         assert_eq!(soft_clip(0.5), 0.5);
         assert!(soft_clip(3.0) <= 1.0 && soft_clip(3.0) > 0.95);
         assert!(soft_clip(-3.0) >= -1.0);
+    }
+
+    #[test]
+    fn the_denoiser_quiets_steady_noise() {
+        let mut d = Denoiser::new();
+        // Quiet background hiss (about -59 dB, a fan or room), 6 seconds of it: the filter
+        // takes a few seconds to learn the noise.
+        let mut seed: u32 = 1;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0) * 0.002
+        };
+        let mut before = 0.0;
+        let mut after = 0.0;
+        for i in 0..300 {
+            let mut frame: Vec<f32> = (0..FRAME).map(|_| noise()).collect();
+            let level = level_db(&frame);
+            d.process(&mut frame);
+            if i >= 250 {
+                before += level;
+                after += level_db(&frame);
+            }
+        }
+        // At least 20 dB quieter on average over the last second.
+        assert!(after < before - 50.0 * 20.0, "noise {before} -> {after}");
     }
 }

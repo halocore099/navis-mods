@@ -28,6 +28,8 @@ pub struct Control {
     pub volume: f32,
     pub muted: bool,
     pub deafened: bool,
+    /// Noise suppression on the microphone.
+    pub denoise: bool,
     pub codec: Codec,
     pub input_device: Option<String>,
     pub output_device: Option<String>,
@@ -44,6 +46,7 @@ impl Default for Control {
             volume: 1.0,
             muted: false,
             deafened: false,
+            denoise: true,
             codec: Codec::Voip,
             input_device: None,
             output_device: None,
@@ -56,7 +59,8 @@ pub struct Speaker {
     pub sender: Uuid,
     pub kind: SoundKind,
     pub jitter: Jitter,
-    /// Left and right gain, set each tick from where the sender is.
+    /// Left and right gain, set each tick from where the sender is and the volume chosen for
+    /// them (zero when muted).
     pub gain: (f32, f32),
     pub last_heard: Instant,
 }

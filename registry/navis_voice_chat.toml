@@ -25,4 +25,10 @@ icon = "icons/navis_voice_chat.png"
 categories = ["social", "utility"]
 tags = ["voice", "voice-chat", "proximity", "simple-voice-chat", "push-to-talk", "client-side", "navis"]
 
-# [[versions]] is added once navis_voice_chat-v0.1.0 is released: version, published, game, file, sha256, changelog.
+[[versions]]
+version = "0.1.0"
+published = "2026-12-12"
+game = "26.3"
+file = "navis_voice_chat-0.1.0.hmod"
+sha256 = "e49923de763ef352622589f61d74c3af6bc42f4d9c73dfe8730a0c359f6b7a13"
+changelog = "First release: proximity voice with Simple Voice Chat 2.6 and 2.7 servers; push to talk, voice activation, whisper, mute and deafen; directional voices; settings panel (J) with mic meter and device choice. Tested on Nightly 2026-12-06 (11cd443)."

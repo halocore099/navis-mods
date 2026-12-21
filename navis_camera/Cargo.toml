@@ -1,6 +1,6 @@
 [package]
 name = "mod-navis_camera"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT"
 description = "Navi's Camera: zoom, camera distance, detached camera, custom perspectives, cinematic tuning, smoothing."

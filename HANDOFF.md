@@ -53,10 +53,15 @@ cargo test && cargo clippy --all-targets -- -D warnings
 
 ### Release
 
-Push a tag `<mod id>-v<version>` (version must equal `horizon-mod.toml`'s). The workflow builds, checks and publishes
-`<id>-<version>.hmod` with its SHA-256 in the release notes. A published file never changes: bump the version for
-any change (`horizon-mod.toml` and `Cargo.toml`). CI's file hash differs from a local build's, so the registry
-entry's `sha256` must be the **released** file's.
+A version without a release is published when it reaches `main`: the release workflow runs
+`tools/horizon-nightly.mjs release`, which builds and checks each such mod, tags it `<mod id>-v<version>` and
+publishes `<id>-<version>.hmod` with its SHA-256 and the registry's `[[versions]]` record in the release notes.
+Pushing a tag `<mod id>-v<version>` (version must equal `horizon-mod.toml`'s) still releases that mod. A published
+file never changes: bump the version for any change (`horizon-mod.toml` and `Cargo.toml`). CI's file hash differs
+from a local build's, so the registry entry's `sha256` must be the **released** file's.
+
+The weekly `horizon-nightly` workflow moves mods to a new Horizon Nightly only when one stops fitting it or its
+`Cargo.lock` stops agreeing with the game's, and opens a pull request for that (see the README).
 
 Releases so far: `navis_shulker_tooltips-v0.1.0` (sha256 `0b28e20b…3627ea`) and `-v0.1.1`
 (sha256 `37c03008…d818b5`). The registry entry in `registry/` still names 0.1.0 and its hash: update its

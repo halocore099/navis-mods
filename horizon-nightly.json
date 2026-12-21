@@ -1,0 +1,8 @@
+{
+  "mods": [
+    { "dir": "navis_camera" },
+    { "dir": "navis_hotbar_keys" },
+    { "dir": "navis_shulker_tooltips" },
+    { "dir": "navis_voice_chat" }
+  ]
+}

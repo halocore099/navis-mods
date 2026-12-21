@@ -1,43 +1,53 @@
-# Builds one mod and publishes it as a GitHub release when its tag is pushed.
-# Tag format: <mod id>-v<version>, e.g. navis_shulker_tooltips-v0.1.0
-# The tag's version must match `version` in that mod's horizon-mod.toml.
+# Publishes a GitHub release for every mod whose version has no tag yet: after a merged
+# horizon-nightly pull request, or any other version change on main. A pushed tag
+# (<mod id>-v<version>) releases that mod as before; its version must match horizon-mod.toml.
+# Each release carries the .hmod and, in its notes, the [[versions]] record for the registry.
 name: release
 
 on:
   push:
+    branches: [main]
+    paths: ["**/horizon-mod.toml"]
     tags: ["*-v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 env:
-  # The Horizon commit whose cargo-horizon-mod builds and checks packages (the registry's checker revision).
+  # The Horizon commit whose cargo-horizon-mod builds and checks packages: the registry's
+  # checker revision (horizon-rust/horizon-mods, .github/horizon-rev).
   HORIZON_TOOL_REV: 11cd4438f756aa5ed1fb90802dfde0cf7a9e38be
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Read the tag
-        id: tag
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Find the versions without a release
+        id: plan
+        run: node tools/horizon-nightly.mjs release --plan --github-output ${TAG:+--tag "$TAG"}
+
+      - name: Install the SDKs' Rust toolchains
+        if: steps.plan.outputs.pending != ''
+        env:
+          TOOLCHAINS: ${{ steps.plan.outputs.toolchains }}
         run: |
-          tag="${GITHUB_REF_NAME}"
-          id="${tag%-v*}"
-          version="${tag##*-v}"
-          if [ ! -f "$id/horizon-mod.toml" ]; then
-            echo "::error::no mod folder '$id' for tag $tag"; exit 1
-          fi
-          manifest_version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$id/horizon-mod.toml" | head -n1)
-          if [ "$manifest_version" != "$version" ]; then
-            echo "::error::tag version $version != $id/horizon-mod.toml version $manifest_version"; exit 1
-          fi
-          echo "id=$id" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "file=$id-$version.hmod" >> "$GITHUB_OUTPUT"
+          for t in $TOOLCHAINS; do
+            rustup toolchain install "$t" --profile minimal --target wasm32-unknown-unknown --component rust-src
+          done
+          if [ -n "$TOOLCHAINS" ]; then rustup default "${TOOLCHAINS%% *}"; fi
 
       - name: Cache cargo-horizon-mod
+        if: steps.plan.outputs.pending != ''
         id: tool
         uses: actions/cache@v4
         with:
@@ -45,46 +55,9 @@ jobs:
           key: cargo-horizon-mod-${{ env.HORIZON_TOOL_REV }}
 
       - name: Install cargo-horizon-mod
-        if: steps.tool.outputs.cache-hit != 'true'
+        if: steps.plan.outputs.pending != '' && steps.tool.outputs.cache-hit != 'true'
         run: cargo install --locked --git https://github.com/horizon-rust/horizon --rev "$HORIZON_TOOL_REV" cargo-horizon-mod
 
-      - name: Install the SDK's Rust toolchain
-        working-directory: ${{ steps.tag.outputs.id }}
-        run: |
-          # The pinned build: a native mod's [native] horizon, else Cargo.toml's sdk.
-          sdk=$(sed -n 's/^horizon = "\(.*\)"/\1/p' horizon-mod.toml | head -n1)
-          [ -n "$sdk" ] || sdk=$(sed -n 's/^sdk = "\(.*\)"/\1/p' Cargo.toml | head -n1)
-          rust=$(curl -fsSL "https://github.com/horizon-rust/horizon/releases/download/sdk-$sdk/sdk.json" \
-            | python3 -c 'import json,sys; print(json.load(sys.stdin)["toolchain"]["rust"])')
-          echo "SDK $sdk wants Rust $rust"
-          rustup toolchain install "$rust" --profile minimal --target wasm32-unknown-unknown --component rust-src
-
-      - name: Build and check
-        working-directory: ${{ steps.tag.outputs.id }}
-        run: |
-          # A mod with a [native] table ships as Rust source the launcher compiles; any other as mod.wasm.
-          if grep -q '^\[native\]' horizon-mod.toml; then
-            cargo horizon-mod build
-          else
-            cargo horizon-mod build --wasm
-          fi
-          cargo horizon-mod check "target/horizon-mod/${{ steps.tag.outputs.id }}.hmod"
-          cp "target/horizon-mod/${{ steps.tag.outputs.id }}.hmod" "../${{ steps.tag.outputs.file }}"
-
-      - name: Publish the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ID: ${{ steps.tag.outputs.id }}
-          VERSION: ${{ steps.tag.outputs.version }}
-          FILE: ${{ steps.tag.outputs.file }}
-        run: |
-          sha=$(sha256sum "$FILE" | cut -d' ' -f1)
-          name=$(sed -n 's/^name = "\(.*\)"/\1/p' "$ID/horizon-mod.toml" | head -n1)
-          {
-            echo "$name $VERSION, built by CI from this tag's source."
-            echo
-            echo "SHA-256 of \`$FILE\`:"
-            echo
-            echo "\`$sha\`"
-          } > notes.md
-          gh release create "$GITHUB_REF_NAME" "$FILE" --title "$name $VERSION" --notes-file notes.md --verify-tag
+      - name: Build, check and publish
+        if: steps.plan.outputs.pending != ''
+        run: node tools/horizon-nightly.mjs release ${TAG:+--tag "$TAG"}
